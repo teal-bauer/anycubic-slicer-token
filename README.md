@@ -30,21 +30,49 @@ With no flags it prints the decrypted `access_token`. Log in to Anycubic Slicer 
 
 Under WSL, use `--config /mnt/c/Users/<user>/AppData/Roaming/AnycubicSlicerNext/AnycubicSlicerNext.conf`.
 
-## How it works
+## How the config encryption works
 
-The config file is JSON with a top-level `anycubic_cloud` section. Both the key names and the string values in that section are encrypted; booleans such as `autoLogin` are plaintext. Each encrypted field is:
+This is the full scheme, so nobody has to reverse it again.
+
+The config file (`AnycubicSlicerNext.conf`) is JSON. The cloud login lives in a top-level section named `anycubic_cloud`, for example:
+
+```json
+"anycubic_cloud": {
+  "8F38Vz7UeiZf7/ZcSK/y0Q==": true,
+  "l1qde7GcMLvhaKcXOcWRLA==": "<344+ base64 chars>"
+}
+```
+
+Within that section:
+
+- **Key names are encrypted.** `8F38Vz7UeiZf7/ZcSK/y0Q==` decrypts to `autoLogin`, `l1qde7GcMLvhaKcXOcWRLA==` to `access_token`.
+- **String values are encrypted.** The `access_token` value decrypts to an RS256 JWT (`eyJhbGciOiJSUzI1...`, issued by `uc.makeronline.com`).
+- **Boolean values are plaintext** (`autoLogin` is a real JSON `true`).
+
+Every encrypted field uses the same transform:
 
 ```
-base64( AES-256-CBC( utf8 plaintext, PKCS7 padding ) )
+ciphertext_field = base64_std( AES-256-CBC( utf8(plaintext), KEY, IV ) )   # PKCS7 padding
 ```
 
-The key is the 32 bytes `0x01..0x20` and the IV is the 16 bytes `0x00..0x0f`. They are constants in Anycubic's `cloud_sdk_cpp.dll` and identical for every field. Decrypting the section yields `autoLogin` and `access_token`, an RS256 JWT.
+with fixed, hardcoded constants (sequential bytes — not derived from anything):
 
-The file may begin with a UTF-8 BOM and end with a non-JSON `# MD5 checksum ...` line, so the tool decodes only the first JSON object.
+```
+KEY = 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f 10 11 12 13 14 15 16 17 18 19 1a 1b 1c 1d 1e 1f 20   (32 bytes)
+IV  = 00 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f                                                   (16 bytes)
+```
+
+To decrypt: base64-decode the field, AES-256-CBC decrypt with the key/IV above, strip PKCS7 padding, read as UTF-8. To re-encrypt (e.g. to inject a token), do the reverse — the IV is constant, so output is deterministic.
+
+The file may start with a UTF-8 BOM and ends with a non-JSON `# MD5 checksum ...` line, so decode only the first JSON object (don't parse the whole file).
+
+### Where the constants come from
+
+The key and IV are compiled into Anycubic's `cloud_sdk_cpp.dll` (their closed cloud SDK), in `.rdata`. They were recovered by a known-plaintext attack: a memory dump of the running slicer (via `comsvcs.dll MiniDump`, no admin needed) contains the decrypted JWTs; a JWT's fixed header (`eyJhbGciOiJSUzI1...`) is known plaintext, and scanning the DLLs for a 16/32-byte window whose AES decryption of the config ciphertext reproduces that header pinned down the key and IV.
 
 ### AGPL context
 
-Anycubic's slicer source is published under the AGPL, and the `AppConfig` there stores these values without encryption. The encryption is implemented only in the prebuilt cloud SDK DLL that ships with the installer. This tool reads data already stored on your own machine so you can use your own token with your own tooling.
+Anycubic's slicer is a fork of OrcaSlicer/BambuStudio and is published under the AGPL. The public source ships `AppConfig` **without** any encryption, and the cloud/config-crypto subtree (`src/slic3r/Anycubic/...`, built into `cloud_sdk_cpp.dll`) is not in the repository — it is distributed only as a prebuilt DLL. So the routine that produces these fields is absent from the published source. This tool reads data already stored on your own machine so you can use your own token with your own tooling.
 
 ## Build
 
