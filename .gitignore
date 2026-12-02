@@ -1,0 +1,7 @@
+anycubic-slicer-token
+anycubic-slicer-token.exe
+anycubic-slicer-token_*
+dist/
+*.conf
+*.dump
+*.dmp
